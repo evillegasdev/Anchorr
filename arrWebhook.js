@@ -83,7 +83,31 @@ function detail(payload,type) {
   return clean(payload.movieFile?.relativePath || payload.episodeFile?.relativePath || payload.release?.releaseTitle,1000);
 }
 function dedupKey(app,type,payload,media) {
-  return [app,type,media.tmdbId||media.tvdbId||"none",payload.downloadId||payload.release?.releaseTitle||payload.message||"none"].join(":");
+
+  // Radarr may rapidly grab multiple release candidates for the same movie
+  // while recovering from failures. Deduplicate movie Grab notifications
+  // at the movie level to prevent Discord notification storms.
+  if (
+    app === "radarr" &&
+    type === "Grab" &&
+    (media.tmdbId || media.tvdbId)
+  ) {
+    return [
+      app,
+      type,
+      media.tmdbId || media.tvdbId
+    ].join(":");
+  }
+
+  return [
+    app,
+    type,
+    media.tmdbId || media.tvdbId || "none",
+    payload.downloadId ||
+      payload.release?.releaseTitle ||
+      payload.message ||
+      "none"
+  ].join(":");
 }
 
 export async function handleArrWebhook(payload,client,pendingRequests) {
