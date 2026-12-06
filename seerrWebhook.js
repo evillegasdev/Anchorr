@@ -126,6 +126,28 @@ export async function handleSeerrWebhook(payload, client) {
     });
   }
 
+  if (
+    notificationType === "MEDIA_AVAILABLE"
+  ) {
+
+    eventDedup.set(
+      key,
+      {
+        type: notificationType,
+        sentAt: new Date().toISOString()
+      }
+    );
+
+    logger.info(
+      `[SEERR WEBHOOK] MEDIA_AVAILABLE announcement suppressed request=${normalized.requestId || "unknown"} requester=${requesterId || "unresolved"}`
+    );
+
+    return {
+      suppressed: true,
+      requesterId
+    };
+  }
+
   if (notificationType === "MEDIA_AUTO_APPROVED") {
     eventDedup.set(key, { type: notificationType, sentAt: new Date().toISOString() });
     logger.info(`[SEERR WEBHOOK] Suppressed MEDIA_AUTO_APPROVED request=${normalized.requestId || "unknown"} requester=${requesterId || "unresolved"}`);

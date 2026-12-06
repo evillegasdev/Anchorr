@@ -20,6 +20,12 @@ import {
 } from "./jellyfin/libraryResolver.js";
 import { PersistentMap } from "./utils/persistentMap.js";
 
+import {
+  handleMediaAdded,
+  handleMediaDeleted
+} from "./bot/newMediaAnnouncements.js";
+
+
 const debouncedSenders = new Map();
 // Persistent so dedup state survives container restarts (otherwise a restart
 // re-notifies anything in the recently-added window via the next poll/WS reconnect).
@@ -147,8 +153,7 @@ async function processAndSendNotification(
   isTestNotif = false,
   onPendingRequestsChanged = null,
   isAnimeLibrary = false
-) {
-  const {
+) {  const {
     ItemType,
     ItemId,
     SeasonId,
@@ -772,11 +777,58 @@ export { processAndSendNotification, libraryCache };
 
 export async function handleJellyfinWebhook(req, res, client, pendingRequests, onPendingRequestsChanged) {
   try {
+    
     const data = req.body;
+
     if (!data || !data.ItemId) {
       if (res) return res.status(400).send("No valid data");
       return; // If no res object, just return
     }
+
+    if (data.NotificationType === "ItemAdded") {
+      try {
+        await handleMediaAdded(
+          data,
+          client
+        );
+      } catch (err) {
+        logger.error(
+          `[NEW MEDIA] handleMediaAdded failed: ${
+            err?.message || err
+          }`
+        );
+      }
+    }
+
+    if (data.NotificationType === "ItemDeleted") {
+      try {
+        await handleMediaDeleted(
+          data
+        );
+      } catch (err) {
+        logger.error(
+          `[NEW MEDIA] handleMediaDeleted failed: ${
+            err?.message || err
+          }`
+        );
+      }
+    }
+
+    // LEGACY_PIPELINE_BYPASS_V12_2
+
+    if (
+      process.env.DISABLE_LEGACY_JELLYFIN_NOTIFIER === "true"
+    ) {
+
+      if (res) {
+        return res
+          .status(200)
+          .send("OK");
+      }
+
+      return;
+    }
+
 
     // Allow episodes and seasons with enhanced debouncing
 
