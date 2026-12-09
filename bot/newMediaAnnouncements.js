@@ -629,6 +629,7 @@ async function updateSeriesAnnouncement(
   }
 }
 
+
 function scheduleDelayedAnnouncement(
   client,
   key
@@ -666,6 +667,29 @@ function scheduleDelayedAnnouncement(
           if (
             !latestState.announcementPending
           ) {
+            return;
+          }
+
+          const hasSessionContent =
+            (latestState.sessionEpisodes?.length || 0) > 0 ||
+            (latestState.sessionSeasons?.length || 0) > 0;
+
+          if (
+            !hasSessionContent
+          ) {
+
+            logger.info(
+              `[NEW MEDIA] Suppressing empty session ${key}`
+            );
+
+            latestState.announcementPending =
+              false;
+
+            setAnnouncement(
+              key,
+              latestState
+            );
+
             return;
           }
 
@@ -864,6 +888,7 @@ async function handleMovieAdded(
 
 
 
+
 async function handleSeriesAdded(
   payload,
   client
@@ -895,22 +920,6 @@ async function handleSeriesAdded(
     getAnnouncement(
       key
     );
-
-  if (
-    state &&
-    sessionExpired(
-      state
-    )
-  ) {
-
-    logger.info(
-      `[NEW MEDIA] Session expired for ${key}; opening new activity session`
-    );
-
-    startNewSession(
-      state
-    );
-  }
 
   if (!state) {
 
@@ -1025,6 +1034,23 @@ async function handleSeriesAdded(
     "Season"
   ) {
 
+    if (
+      state &&
+      sessionExpired(
+        state
+      ) &&
+      !state.announcementPending
+    ) {
+
+      logger.info(
+        `[NEW MEDIA] Session expired for ${key}; opening new activity session`
+      );
+
+      startNewSession(
+        state
+      );
+    }
+
     state.hasSeasonPayload =
       true;
 
@@ -1070,6 +1096,23 @@ async function handleSeriesAdded(
       );
 
     } else {
+
+      if (
+        state &&
+        sessionExpired(
+          state
+        ) &&
+        !state.announcementPending
+      ) {
+
+        logger.info(
+          `[NEW MEDIA] Session expired for ${key}; opening new activity session`
+        );
+
+        startNewSession(
+          state
+        );
+      }
 
       const entry = {
         season:
@@ -1144,6 +1187,7 @@ async function handleSeriesAdded(
     updated: true
   };
 }
+
 
 function handleMovieDeleted
 (
