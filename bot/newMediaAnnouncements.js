@@ -24,46 +24,66 @@ const pendingAnnouncementTimers =
   new Map();
 
 function sessionExpired(state) {
-  if (!state || state.announcementPending) return false;
-  const candidate = state.announcementCreatedAt ||
-    (state.messageId && state.messageId !== "pending" ? state.createdAt : null);
-  if (!candidate) return false;
-  const time = Date.parse(candidate);
-  return Number.isFinite(time) && Date.now() - time >= SESSION_WINDOW_MS;
+  if (!state || state.announcementPending) {
+    return false;
+  }
+
+  const hasExistingMessage =
+    Boolean(state.messageId) &&
+    state.messageId !== "pending";
+
+  if (!hasExistingMessage) {
+    return false;
+  }
+
+  const candidate =
+    state.announcementCreatedAt ||
+    state.createdAt;
+
+  if (!candidate) {
+    // Legacy bootstrap records have no announcement timestamp.
+    // Their existing Discord messages must not be reused.
+    return true;
+  }
+
+  const timestamp = Date.parse(candidate);
+
+  if (!Number.isFinite(timestamp)) {
+    // Invalid timestamps must not permit indefinite editing.
+    return true;
+  }
+
+  return Date.now() - timestamp >= SESSION_WINDOW_MS;
 }
 
-function startNewSession(
-  state
-) {
 
-  state.sessionEpisodes =
-    [];
+function startNewSession(state) {
+  // Clear episodes belonging to the previous announcement session.
+  state.sessionEpisodes = [];
+  state.sessionSeasons = [];
 
-  state.sessionSeasons =
-    [];
+  // Reset session-specific payload flags.
+  state.hasSeriesPayload = false;
+  state.hasSeasonPayload = false;
 
-  state.hasSeriesPayload =
-    false;
+  // Disconnect the previous Discord announcement.
+  // The original Discord message remains untouched.
+  state.messageId = null;
+  state.channelId = null;
 
-  state.hasSeasonPayload =
-    false;
-
-  state.messageId =
-    null;
-
-  state.channelId =
-    null;
-
-  state.announcementPending =
-    true;
-
+  // Initialize the new aggregation session.
+  state.announcementPending = true;
   state.announcementReadyAt =
-    Date.now() +
-    NEW_SERIES_AGGREGATION_MS;
+    Date.now() + NEW_SERIES_AGGREGATION_MS;
 
-  state.announcementCreatedAt =
-    null;
+  // The timestamp will be assigned after Discord
+  // successfully publishes the new announcement.
+  state.announcementCreatedAt = null;
+
+  // Reset publication retries for the new session.
+  state.announcementRetryCount = 0;
 }
+
 
 function expirationIso() {
   return new Date(
