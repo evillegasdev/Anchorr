@@ -23,22 +23,13 @@ const NEW_SERIES_AGGREGATION_MS =
 const pendingAnnouncementTimers =
   new Map();
 
-function sessionExpired(
-  state
-) {
-
-  if (
-    !state?.announcementCreatedAt
-  ) {
-    return false;
-  }
-
-  return (
-    Date.now() -
-    Date.parse(
-      state.announcementCreatedAt
-    )
-  ) >= SESSION_WINDOW_MS;
+function sessionExpired(state) {
+  if (!state || state.announcementPending) return false;
+  const candidate = state.announcementCreatedAt ||
+    (state.messageId && state.messageId !== "pending" ? state.createdAt : null);
+  if (!candidate) return false;
+  const time = Date.parse(candidate);
+  return Number.isFinite(time) && Date.now() - time >= SESSION_WINDOW_MS;
 }
 
 function startNewSession(
@@ -463,309 +454,152 @@ async function createMovieAnnouncement(
   );
 }
 
-async function createSeriesAnnouncement(
-  client,
-  key,
-  state
-) {
-
-  if (
-    state.messageId ===
-    "pending"
-  ) {
-    logger.info(
-      `[NEW MEDIA] Creation already pending ${key}`
-    );
-
+async function createSeriesAnnouncement(client, key, state) {
+  const current = getAnnouncement(key) || state;
+  if (current !== state && current.announcementReadyAt !== state.announcementReadyAt) {
+    logger.warn(`[NEW MEDIA] Skipping stale series creation ${key}`);
     return;
   }
-
-  state.messageId =
-    "pending";
-
-  setAnnouncement(
-    key,
-    state
-  );
-
-  const channel =
-    await client.channels.fetch(
-      announcementChannelId()
-    );
-
-  if (
-    !channel?.isTextBased()
-  ) {
-    throw new Error(
-      "New-media channel is not text-capable"
-    );
-  }
-
-  const content =
-    state.requestedBy?.length
-      ? requesterText(
-          state.requestedBy
-        )
-      : undefined;
-
+  if (state.messageId === "pending") return;
+  if (state.messageId && state.channelId) return;
+  const sessionToken = state.announcementReadyAt;
+  state.messageId = "pending";
+  setAnnouncement(key, state);
   try {
-
-    const message =
-      await channel.send({
-        content,
-        embeds: [
-          buildSeriesEmbed(
-            state
-          )
-        ],
-        allowedMentions: {
-          users:
-            state.requestedBy ||
-            [],
-          roles: []
-        }
-      });
-
-    state.messageId =
-      message.id;
-
-  state.channelId =
-    channel.id;
-
-  setAnnouncement(
-    key,
-    state
-  );
-
-  logger.info(
-    `[NEW MEDIA] Created series announcement ${key} message=${message.id}`
-  );
-
+    const channel = await client.channels.fetch(announcementChannelId());
+    if (!channel?.isTextBased()) throw new Error("New-media channel is not text-capable");
+    // Re-read after asynchronous fetch. Never publish an obsolete session.
+    const beforeSend = getAnnouncement(key);
+    if (!beforeSend || beforeSend.announcementReadyAt !== sessionToken ||
+        beforeSend.messageId !== "pending") {
+      logger.warn(`[NEW MEDIA] Skipping stale series send ${key}`);
+      return;
+    }
+    const content = state.requestedBy?.length ? requesterText(state.requestedBy) : undefined;
+    const message = await channel.send({
+      content,
+      embeds: [buildSeriesEmbed(state)],
+      allowedMentions: { users: state.requestedBy || [], roles: [] }
+    });
+    const afterSend = getAnnouncement(key);
+    if (!afterSend || afterSend.announcementReadyAt !== sessionToken ||
+        afterSend.messageId !== "pending") {
+      logger.warn(`[NEW MEDIA] Stale series send ${key}; deleting orphan message ${message.id}`);
+      try { await message.delete(); } catch (deleteErr) {
+        logger.error(`[NEW MEDIA] Unable to delete stale message ${message.id}: ${deleteErr.message}`);
+      }
+      return;
+    }
+    afterSend.messageId = message.id;
+    afterSend.channelId = channel.id;
+    afterSend.announcementCreatedAt = nowIso();
+    afterSend.announcementPending = false;
+    afterSend.announcementRetryCount = 0;
+    setAnnouncement(key, afterSend);
+    logger.info(`[NEW MEDIA] Created series announcement ${key} message=${message.id}`);
   } catch (err) {
-
-    state.messageId =
-      null;
-
-    state.channelId =
-      null;
-
-    setAnnouncement(
-      key,
-      state
-    );
-
+    const latest = getAnnouncement(key);
+    if (latest && latest.announcementReadyAt === sessionToken && latest.messageId === "pending") {
+      latest.messageId = null;
+      latest.channelId = null;
+      latest.announcementCreatedAt = null;
+      latest.announcementPending = true;
+      latest.announcementRetryCount = (latest.announcementRetryCount || 0) + 1;
+      latest.announcementReadyAt = Date.now() + NEW_SERIES_AGGREGATION_MS;
+      setAnnouncement(key, latest);
+      if (latest.announcementRetryCount <= 3) {
+        logger.warn(`[NEW MEDIA] Retrying failed series announcement ${key} attempt=${latest.announcementRetryCount}: ${err.message}`);
+        scheduleDelayedAnnouncement(client, key);
+      } else {
+        logger.error(`[NEW MEDIA] Series announcement retry limit reached ${key}: ${err.message}`);
+      }
+    }
     throw err;
   }
 }
 
-async function updateSeriesAnnouncement(
-  client,
-  key,
-  state
-) {
-
-  // updateSeriesAnnouncement_lateststate_fix
-
-  const latestState =
-    getAnnouncement(key) ||
-    state;
-
-  if (
-    !state.messageId ||
-    !state.channelId
-  ) {
-    await createSeriesAnnouncement(
-      client,
-      key,
-      state
-    );
-
+async function updateSeriesAnnouncement(client, key, state) {
+  const latest = getAnnouncement(key) || state;
+  if (sessionExpired(latest)) {
+    logger.warn(`[NEW MEDIA] Refusing expired series message edit ${key}`);
     return;
   }
-
+  if (latest.messageId === "pending") return;
+  if (!latest.messageId || !latest.channelId) {
+    if (latest.announcementPending) scheduleDelayedAnnouncement(client, key);
+    else logger.warn(`[NEW MEDIA] Missing active series message ${key}; awaiting next event`);
+    return;
+  }
+  const messageId = latest.messageId;
+  const sessionToken = latest.announcementReadyAt;
   try {
-    const channel =
-      await client.channels.fetch(
-        state.channelId
-      );
-
-    const message =
-      await channel.messages.fetch(
-        state.messageId
-      );
-
-    await message.edit({
-      embeds: [
-        buildSeriesEmbed(
-          latestState
-        )
-      ]
-    });
-
-    logger.info(
-      `[NEW MEDIA] Updated series announcement ${key}`
-    );
+    const channel = await client.channels.fetch(latest.channelId);
+    const message = await channel.messages.fetch(messageId);
+    const current = getAnnouncement(key);
+    if (!current || current.messageId !== messageId ||
+        current.announcementReadyAt !== sessionToken || sessionExpired(current)) {
+      logger.warn(`[NEW MEDIA] Refusing stale series message edit ${key}`);
+      return;
+    }
+    await message.edit({ embeds: [buildSeriesEmbed(current)] });
+    logger.info(`[NEW MEDIA] Updated series announcement ${key}`);
   } catch (err) {
-    logger.warn(
-      `[NEW MEDIA] Unable to edit message ${state.messageId}; creating replacement: ${err.message}`
-    );
-
-    state.messageId =
-      null;
-
-    state.channelId =
-      null;
-
-    setAnnouncement(
-      key,
-      state
-    );
-
-    await createSeriesAnnouncement(
-      client,
-      key,
-      state
-    );
+    logger.error(`[NEW MEDIA] Series edit failed ${key} message=${messageId}: ${err.message}`);
+    // Never silently replace a historical announcement on a transient edit error.
   }
 }
 
 
-function scheduleDelayedAnnouncement(
-  client,
-  key
-) {
-
-  if (
-    pendingAnnouncementTimers.has(
-      key
-    )
-  ) {
-    return;
-  }
-
-  const timer =
-    setTimeout(
-      async () => {
-
-        pendingAnnouncementTimers.delete(
-          key
-        );
-
-        try {
-
-          const latestState =
-            getAnnouncement(
-              key
-            );
-
-          if (
-            !latestState
-          ) {
-            return;
-          }
-
-          if (
-            !latestState.announcementPending
-          ) {
-            return;
-          }
-
-          const hasSessionContent =
-            (latestState.sessionEpisodes?.length || 0) > 0 ||
-            (latestState.sessionSeasons?.length || 0) > 0;
-
-          if (
-            !hasSessionContent
-          ) {
-
-            logger.info(
-              `[NEW MEDIA] Suppressing empty session ${key}`
-            );
-
-            latestState.announcementPending =
-              false;
-
-            setAnnouncement(
-              key,
-              latestState
-            );
-
-            return;
-          }
-
-          latestState.announcementPending =
-            false;
-
-          latestState.announcementCreatedAt =
-            nowIso();
-
-          setAnnouncement(
-            key,
-            latestState
-          );
-
-          await createSeriesAnnouncement(
-            client,
-            key,
-            latestState
-          );
-
-          logger.info(
-            `[NEW MEDIA] Delayed publication complete ${key}`
-          );
-
-        } catch (err) {
-
-          logger.error(
-            `[NEW MEDIA] Delayed publication failed ${key}: ${err.message}`
-          );
-        }
-
-      },
-      NEW_SERIES_AGGREGATION_MS
-    );
-
-  pendingAnnouncementTimers.set(
-    key,
-    timer
-  );
+function scheduleDelayedAnnouncement(client, key) {
+  if (pendingAnnouncementTimers.has(key)) return;
+  const initial = getAnnouncement(key);
+  if (!initial?.announcementPending) return;
+  const sessionToken = initial.announcementReadyAt;
+  const delay = Math.max(0, (Number(sessionToken) || Date.now()) - Date.now());
+  const timer = setTimeout(async () => {
+    pendingAnnouncementTimers.delete(key);
+    try {
+      const state = getAnnouncement(key);
+      if (!state || !state.announcementPending || state.announcementReadyAt !== sessionToken) {
+        // A newer session may have replaced this one while its timer was pending.
+        if (state?.announcementPending) scheduleDelayedAnnouncement(client, key);
+        return;
+      }
+      if (state.messageId === "pending") return;
+      const hasContent = (state.sessionEpisodes?.length || 0) > 0 ||
+        (state.sessionSeasons?.length || 0) > 0;
+      if (!hasContent) {
+        logger.info(`[NEW MEDIA] Suppressing empty session ${key}`);
+        state.announcementPending = false;
+        setAnnouncement(key, state);
+        return;
+      }
+      await createSeriesAnnouncement(client, key, state);
+      logger.info(`[NEW MEDIA] Delayed publication complete ${key}`);
+    } catch (err) {
+      logger.error(`[NEW MEDIA] Delayed publication failed ${key}: ${err.message}`);
+    }
+  }, delay);
+  pendingAnnouncementTimers.set(key, timer);
 }
 
 
-export async function handleMediaAdded(
-  payload,
-  client
-) {
-  const itemType =
-    payload?.ItemType;
-
+export async function handleMediaAdded(payload, client) {
+  const itemType = payload?.ItemType;
+  const seriesName = payload?.SeriesName ||
+    (itemType === "Series" ? payload?.Name : null);
   logger.info(
-    `[NEW MEDIA] Added itemType=${itemType} name=${payload?.Name || "unknown"}`
+    `[NEW MEDIA] Added itemType=${itemType}` +
+    (seriesName ? ` series=${JSON.stringify(seriesName)}` : "") +
+    (payload?.SeasonNumber != null ? ` season=${payload.SeasonNumber}` : "") +
+    (payload?.EpisodeNumber != null ? ` episode=${payload.EpisodeNumber}` : "") +
+    ` name=${JSON.stringify(payload?.Name || "unknown")}`
   );
-
-  if (
-    itemType === "Movie"
-  ) {
-    return handleMovieAdded(
-      payload,
-      client
-    );
+  if (itemType === "Movie") return handleMovieAdded(payload, client);
+  if (["Series", "Season", "Episode"].includes(itemType)) {
+    return handleSeriesAdded(payload, client);
   }
-
-  if (
-    itemType === "Series" ||
-    itemType === "Season" ||
-    itemType === "Episode"
-  ) {
-    return handleSeriesAdded(
-      payload,
-      client
-    );
-  }
-
-  return {
-    ignored: true
-  };
+  return { ignored: true };
 }
 
 export async function handleMediaDeleted(
@@ -889,303 +723,82 @@ async function handleMovieAdded(
 
 
 
-async function handleSeriesAdded(
-  payload,
-  client
-) {
-
-  const seriesId =
-    payload?.SeriesId ||
-    (
-      payload?.ItemType ===
-      "Series"
-        ? payload.ItemId
-        : null
-    );
-
-  if (
-    !seriesId
-  ) {
-    return {
-      ignored: true
-    };
-  }
-
-  const key =
-    buildSeriesKey(
-      seriesId
-    );
-
-  let state =
-    getAnnouncement(
-      key
-    );
-
+async function handleSeriesAdded(payload, client) {
+  const seriesId = payload?.SeriesId ||
+    (payload?.ItemType === "Series" ? payload.ItemId : null);
+  if (!seriesId) return { ignored: true };
+  const key = buildSeriesKey(seriesId);
+  let state = getAnnouncement(key);
   if (!state) {
-
     state = {
-      type: "series",
-
-      seriesId,
-
-      seriesName:
-        payload.SeriesName ||
-        payload.Name,
-
-      seriesTmdbId:
-        payload.ItemType === "Series"
-          ? Number(
-              payload.Provider_tmdb
-            ) || null
-          : null,
-
-      overview:
-        payload.ItemType === "Series"
-          ? payload.Overview || null
-          : null,
-
-      tagline:
-        payload.ItemType === "Series"
-          ? payload.Tagline || null
-          : null,
-
-      hasSeriesPayload:
-        payload.ItemType === "Series",
-
-      hasSeasonPayload:
-        payload.ItemType === "Season",
-
-      announcementPending:
-        true,
-
-      announcementReadyAt:
-        Date.now() +
-        NEW_SERIES_AGGREGATION_MS,
-
-      announcementCreatedAt:
-        null,
-
-      requestedBy:
-        [],
-
-      messageId:
-        null,
-
-      channelId:
-        null,
-
-      createdAt:
-        nowIso(),
-
-      lastUpdatedAt:
-        nowIso(),
-
-      expiresAt:
-        expirationIso(),
-
-      seasons: [],
-      episodes: [],
-
-      sessionEpisodes: [],
-      sessionSeasons: []
+      type: "series", seriesId,
+      seriesName: payload.SeriesName || payload.Name,
+      seriesTmdbId: payload.ItemType === "Series" ? Number(payload.Provider_tmdb) || null : null,
+      overview: payload.ItemType === "Series" ? payload.Overview || null : null,
+      tagline: payload.ItemType === "Series" ? payload.Tagline || null : null,
+      hasSeriesPayload: payload.ItemType === "Series",
+      hasSeasonPayload: payload.ItemType === "Season",
+      announcementPending: true,
+      announcementReadyAt: Date.now() + NEW_SERIES_AGGREGATION_MS,
+      announcementCreatedAt: null,
+      requestedBy: [], messageId: null, channelId: null,
+      createdAt: nowIso(), lastUpdatedAt: nowIso(), expiresAt: expirationIso(),
+      seasons: [], episodes: [], sessionEpisodes: [], sessionSeasons: []
     };
   }
-
-  if (
-    payload.ItemType ===
-    "Series"
-  ) {
-
-    state.hasSeriesPayload =
-      true;
-
-    state.seriesTmdbId =
-      Number(
-        payload.Provider_tmdb
-      ) || state.seriesTmdbId;
-
-    state.overview =
-      payload.Overview ||
-      null;
-
-    state.tagline =
-      payload.Tagline ||
-      null;
+  // Ignore known episodes before rolling a session: replays must not create new announcements.
+  if (payload.ItemType === "Episode" && state.episodes.some(ep =>
+    ep.season === payload.SeasonNumber && ep.episode === payload.EpisodeNumber)) {
+    logger.info(`[NEW MEDIA] Duplicate episode ignored ${seriesId} S${payload.SeasonNumber}E${payload.EpisodeNumber}`);
+    return { existing: true };
   }
-
-  state.requestedBy =
-    tvRequesters(
-      state.seriesTmdbId
-    );
-
-  if (
-    !state.posterUrl &&
-    state.seriesTmdbId
-  ) {
-    state.posterUrl =
-      await fetchPosterUrl(
-        state.seriesTmdbId,
-        "tv"
-      );
+  if (sessionExpired(state)) {
+    logger.info(`[NEW MEDIA] Session expired for ${key}; opening new activity session`);
+    startNewSession(state);
   }
-
-  if (
-    payload.ItemType ===
-    "Season"
-  ) {
-
-    if (
-      state &&
-      sessionExpired(
-        state
-      ) &&
-      !state.announcementPending
-    ) {
-
-      logger.info(
-        `[NEW MEDIA] Session expired for ${key}; opening new activity session`
-      );
-
-      startNewSession(
-        state
-      );
-    }
-
-    state.hasSeasonPayload =
-      true;
-
-    if (
-      !state.seasons.includes(
-        payload.SeasonNumber
-      )
-    ) {
-      state.seasons.push(
-        payload.SeasonNumber
-      );
-    }
-
-    if (
-      !state.sessionSeasons.includes(
-        payload.SeasonNumber
-      )
-    ) {
-      state.sessionSeasons.push(
-        payload.SeasonNumber
-      );
+  if (payload.ItemType === "Series") {
+    state.hasSeriesPayload = true;
+    state.seriesName = payload.Name || state.seriesName;
+    state.seriesTmdbId = Number(payload.Provider_tmdb) || state.seriesTmdbId;
+    state.overview = payload.Overview || state.overview || null;
+    state.tagline = payload.Tagline || state.tagline || null;
+  }
+  if (payload.SeriesName) state.seriesName = payload.SeriesName;
+  const requesters = tvRequesters(state.seriesTmdbId);
+  if (requesters.length) state.requestedBy = requesters;
+  if (!state.posterUrl && state.seriesTmdbId) {
+    state.posterUrl = await fetchPosterUrl(state.seriesTmdbId, "tv");
+  }
+  let changed = false;
+  if (payload.ItemType === "Season" && Number.isInteger(payload.SeasonNumber)) {
+    state.hasSeasonPayload = true;
+    if (!state.seasons.includes(payload.SeasonNumber)) state.seasons.push(payload.SeasonNumber);
+    if (!state.sessionSeasons.includes(payload.SeasonNumber)) {
+      state.sessionSeasons.push(payload.SeasonNumber);
+      changed = true;
     }
   }
-
-  if (
-    payload.ItemType ===
-    "Episode"
-  ) {
-
-    const exists =
-      state.episodes.some(
-        (ep) =>
-          ep.season ===
-            payload.SeasonNumber &&
-          ep.episode ===
-            payload.EpisodeNumber
-      );
-
-    if (exists) {
-
-      logger.info(
-        `[NEW MEDIA] Duplicate episode ignored ${seriesId} S${payload.SeasonNumber}E${payload.EpisodeNumber}`
-      );
-
-    } else {
-
-      if (
-        state &&
-        sessionExpired(
-          state
-        ) &&
-        !state.announcementPending
-      ) {
-
-        logger.info(
-          `[NEW MEDIA] Session expired for ${key}; opening new activity session`
-        );
-
-        startNewSession(
-          state
-        );
-      }
-
-      const entry = {
-        season:
-          payload.SeasonNumber,
-
-        episode:
-          payload.EpisodeNumber,
-
-        title:
-          payload.Name
-      };
-
-      state.episodes.push(
-        entry
-      );
-
-      state.sessionEpisodes.push(
-        entry
-      );
-    }
+  if (payload.ItemType === "Episode" && Number.isInteger(payload.SeasonNumber) && Number.isInteger(payload.EpisodeNumber)) {
+    const entry = { season: payload.SeasonNumber, episode: payload.EpisodeNumber, title: payload.Name };
+    state.episodes.push(entry);
+    state.sessionEpisodes.push(entry);
+    changed = true;
   }
-
-  state.episodes.sort(
-    (a, b) =>
-      a.season -
-        b.season ||
-      a.episode -
-        b.episode
-  );
-
-  state.sessionEpisodes.sort(
-    (a, b) =>
-      a.season -
-        b.season ||
-      a.episode -
-        b.episode
-  );
-
-  state.lastUpdatedAt =
-    nowIso();
-
-  setAnnouncement(
-    key,
-    state
-  );
-
-  if (
-    state.announcementPending
-  ) {
-
-    logger.info(
-      `[NEW MEDIA] Aggregation pending series=${state.seriesName} key=${key}`
-    );
-
-    scheduleDelayedAnnouncement(
-      client,
-      key
-    );
-
-    return {
-      pending: true
-    };
+  if (payload.ItemType === "Series") changed = true;
+  state.episodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+  state.sessionEpisodes.sort((a, b) => a.season - b.season || a.episode - b.episode);
+  state.lastUpdatedAt = nowIso();
+  setAnnouncement(key, state);
+  if (state.announcementPending) {
+    logger.info(`[NEW MEDIA] Aggregation pending series=${state.seriesName} key=${key}`);
+    scheduleDelayedAnnouncement(client, key);
+    return { pending: true };
   }
-
-  await updateSeriesAnnouncement(
-    client,
-    key,
-    state
-  );
-
-  return {
-    updated: true
-  };
+  if (!changed) return { existing: true };
+  // Do not publish empty series-only events or revive suppressed empty sessions.
+  if (!(state.sessionEpisodes.length || state.sessionSeasons.length)) return { ignored: true };
+  await updateSeriesAnnouncement(client, key, state);
+  return { updated: true };
 }
 
 
