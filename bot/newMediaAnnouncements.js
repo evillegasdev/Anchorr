@@ -20,6 +20,20 @@ const SESSION_WINDOW_MS =
 const NEW_SERIES_AGGREGATION_MS =
   60 * 1000;
 
+// Radarr upgrades replace the file, which Jellyfin reports as ItemDeleted
+// followed by ItemAdded. A movie that returns within this window is treated
+// as a replacement and is not announced again.
+const MOVIE_REPLACEMENT_WINDOW_MS =
+  30 * 60 * 1000;
+
+const MOVIE_RETRY_DELAY_MS =
+  60 * 1000;
+const MAX_MOVIE_RETRIES = 3;
+
+// Movies being announced, including those waiting for a retry.
+const movieAnnouncementsInFlight =
+  new Set();
+
 const pendingAnnouncementTimers =
   new Map();
 
@@ -291,9 +305,12 @@ function buildMovieEmbed(state) {
     );
   }
 
-  embed.setDescription(
-    description.join("\n")
-  );
+  // Discord rejects an empty description.
+  if (description.length) {
+    embed.setDescription(
+      description.join("\n")
+    );
+  }
 
   embed.setFooter({
     text: "ForFlower Media Server • Jellyfin"
@@ -418,10 +435,6 @@ async function createMovieAnnouncement(
     return;
   }
 
-  const latestState =
-    getAnnouncement(key) ||
-    state;
-
   const channel =
     await client.channels.fetch(
       announcementChannelId()
@@ -458,20 +471,54 @@ async function createMovieAnnouncement(
       }
     });
 
-  latestState.messageId =
-    message.id;
-
-  latestState.channelId =
-    channel.id;
-
-  setAnnouncement(
-    key,
-    latestState
-  );
+  // Re-read after sending: a delete or upgrade may have updated the record.
+  setAnnouncement(key, {
+    ...(getAnnouncement(key) || state),
+    messageId: message.id,
+    channelId: channel.id
+  });
 
   logger.info(
     `[NEW MEDIA] Created movie announcement ${key} message=${message.id}`
   );
+}
+
+async function announceMovie(client, key, retry = 0) {
+  const state = getAnnouncement(key);
+
+  if (!state || state.deletedAt) {
+    logger.info(
+      `[NEW MEDIA] Movie removed before it was announced ${key}`
+    );
+    deleteAnnouncement(key);
+    movieAnnouncementsInFlight.delete(key);
+    return false;
+  }
+
+  try {
+    await createMovieAnnouncement(client, key, state);
+    movieAnnouncementsInFlight.delete(key);
+    return true;
+  } catch (err) {
+    if (retry < MAX_MOVIE_RETRIES) {
+      logger.warn(
+        `[NEW MEDIA] Movie announcement failed ${key}; retry ${retry + 1}/${MAX_MOVIE_RETRIES} in ${MOVIE_RETRY_DELAY_MS / 1000}s: ${err.message}`
+      );
+      setTimeout(
+        () => void announceMovie(client, key, retry + 1),
+        MOVIE_RETRY_DELAY_MS
+      );
+      return false;
+    }
+
+    logger.error(
+      `[NEW MEDIA] Movie announcement retry limit reached ${key}; a later add event can announce it: ${err.message}`
+    );
+    // Forget the movie so it is not mistaken for an announced one.
+    deleteAnnouncement(key);
+    movieAnnouncementsInFlight.delete(key);
+    return false;
+  }
 }
 
 async function createSeriesAnnouncement(client, key, state) {
@@ -680,11 +727,56 @@ async function handleMovieAdded(
       key
     );
 
-  if (state) {
+  const inFlight =
+    movieAnnouncementsInFlight.has(key);
+
+  if (!state && inFlight) {
     return {
       existing: true
     };
   }
+
+  // A null messageId with nothing in flight means a restart interrupted the
+  // announcement. Bootstrapped records have no messageId field at all.
+  const interrupted =
+    state?.messageId === null && !inFlight;
+
+  if (state && !interrupted) {
+    const deletedAt =
+      Date.parse(state.deletedAt || "");
+
+    const returnedAfterRemoval =
+      !inFlight &&
+      Number.isFinite(deletedAt) &&
+      Date.now() - deletedAt >= MOVIE_REPLACEMENT_WINDOW_MS;
+
+    if (!returnedAfterRemoval) {
+      // Track the current item so a late ItemDeleted for the replaced
+      // file can be recognized and ignored.
+      const { deletedAt: _cleared, ...current } = state;
+
+      setAnnouncement(key, {
+        ...current,
+        itemId: payload.ItemId || state.itemId,
+        lastUpdatedAt: nowIso()
+      });
+
+      logger.info(
+        `[NEW MEDIA] Existing movie not re-announced ${key} replacement=${Number.isFinite(deletedAt)}`
+      );
+
+      return {
+        existing: true
+      };
+    }
+
+    logger.info(
+      `[NEW MEDIA] Movie returned after removal ${key}; announcing as new`
+    );
+  }
+
+  // Claimed before the first await so simultaneous adds cannot both post.
+  movieAnnouncementsInFlight.add(key);
 
   const posterUrl =
     await fetchPosterUrl(
@@ -729,14 +821,8 @@ async function handleMovieAdded(
     state
   );
 
-  await createMovieAnnouncement(
-    client,
-    key,
-    state
-  );
-
   return {
-    created: true
+    created: await announceMovie(client, key)
   };
 }
 
@@ -835,11 +921,34 @@ function handleMovieDeleted
     };
   }
 
-  deleteAnnouncement(
-    buildMovieKey(
-      tmdbId
-    )
-  );
+  const key = buildMovieKey(tmdbId);
+  const state = getAnnouncement(key);
+
+  if (!state) {
+    return {
+      ignored: true
+    };
+  }
+
+  if (
+    state.itemId &&
+    payload.ItemId &&
+    state.itemId !== payload.ItemId
+  ) {
+    logger.info(
+      `[NEW MEDIA] Ignoring deletion of superseded movie item ${key}`
+    );
+
+    return {
+      ignored: true
+    };
+  }
+
+  // Keep the record: an upgrade sends ItemAdded right after this event.
+  setAnnouncement(key, {
+    ...state,
+    deletedAt: nowIso()
+  });
 
   return {
     deleted: true
