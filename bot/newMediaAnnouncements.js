@@ -858,8 +858,15 @@ async function handleSeriesAdded(payload, client) {
     logger.info(`[NEW MEDIA] Duplicate episode ignored ${seriesId} S${payload.SeasonNumber}E${payload.EpisodeNumber}`);
     return { existing: true };
   }
-  if (sessionExpired(state)) {
-    logger.info(`[NEW MEDIA] Session expired for ${key}; opening new activity session`);
+  // Likewise for known seasons, which Jellyfin can re-add when files are replaced.
+  if (payload.ItemType === "Season" && state.seasons.includes(payload.SeasonNumber)) {
+    logger.info(`[NEW MEDIA] Duplicate season ignored ${seriesId} S${payload.SeasonNumber}`);
+    return { existing: true };
+  }
+  // Bootstrapped shows and suppressed empty sessions have no message to edit.
+  const hasNoSession = !state.announcementPending && !state.messageId;
+  if (hasNoSession || sessionExpired(state)) {
+    logger.info(`[NEW MEDIA] ${hasNoSession ? "No active session" : "Session expired"} for ${key}; opening new activity session`);
     startNewSession(state);
   }
   if (payload.ItemType === "Series") {
