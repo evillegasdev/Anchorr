@@ -33,3 +33,6 @@ PRODUCT.md
 config/
 anchorr-data/
 pending-requests.json
+
+# Local Claude instructions, never published
+/CLAUDE.md
