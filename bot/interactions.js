@@ -10,6 +10,7 @@ import { handleDailyPickButton, handleRequestButton, handleRequestedButton } fro
 import { commandChannelError, handleInvite, isCommandAllowedInChannel, isRequestsChannel, isTestingChannel } from "./interactions/forflower.js";
 import { handleCommand } from "./interactions/search.js";
 import { handleSeasonSelect, handleTagSelect } from "./interactions/seasonPicker.js";
+import { handleStickyCommand, isStickyCommand } from "./stickyMessages/stickyCommands.js";
 
 const BUTTONS = [
   ["request_btn|", handleRequestButton],
@@ -44,6 +45,7 @@ async function route(interaction) {
     if (!isCommandAllowedInChannel(interaction)) {
       return interaction.reply({ content: commandChannelError(interaction.commandName), flags: 64 });
     }
+    if (isStickyCommand(interaction.commandName)) return handleStickyCommand(interaction);
     return isInvite ? handleInvite(interaction) : handleCommand(interaction);
   }
   if (interaction.isButton()) return handlerFor(BUTTONS, interaction.customId)?.(interaction);

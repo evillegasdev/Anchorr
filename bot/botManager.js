@@ -19,6 +19,7 @@ import { startArrGrabNotifier } from "./arrGrabNotifier.js";
 import { startArrSupervisor } from "./arrSupervisor.js";
 import { startInviteReconciler, stopInviteReconciler } from "./inviteReconciler.js";
 import { registerMemberLifecycle } from "./memberLifecycle.js";
+import { registerStickyMessages } from "./stickyMessages/stickyMessages.js";
 
 /** (Re)starts watching Jellyfin; each new item goes to the notification handler. */
 export function startJellyfinFeed(client = botState.discordClient) {
@@ -64,7 +65,7 @@ async function startBotNow() {
   prepareGuestUser();
 
   const client = new Client({
-    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers],
+    intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.GuildMessages],
     partials: [Partials.Channel],
   });
   botState.discordClient = client;
@@ -91,6 +92,7 @@ async function startBotNow() {
   // ----------------- REGISTER INTERACTIONS -----------------
   registerInteractions(client);
   registerMemberLifecycle(client);
+  registerStickyMessages(client);
 
   // ----------------- LOGIN -----------------
   return new Promise((resolve, reject) => {

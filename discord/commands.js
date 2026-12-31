@@ -4,6 +4,7 @@
  */
 
 import { SlashCommandBuilder } from "discord.js";
+import { stickyCommands } from "../bot/stickyMessages/stickyCommands.js";
 
 /**
  * Get all command definitions
@@ -53,6 +54,7 @@ export function getCommands() {
     new SlashCommandBuilder()
       .setName("invite")
       .setDescription("Send yourself a private one-time ForFlower invitation"),
+    ...stickyCommands,
   ].map((c) => c.toJSON());
 }
 
