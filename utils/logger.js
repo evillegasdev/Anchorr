@@ -48,7 +48,7 @@ const dropHttpInternals = winston.format((info) => {
 });
 
 // Define log format
-const format = winston.format.combine(
+export const format = winston.format.combine(
   winston.format.timestamp({ format: "YYYY-MM-DD HH:mm:ss" }),
   winston.format.errors({ stack: true }),
   winston.format.splat(),
@@ -103,6 +103,7 @@ const logger = winston.createLogger({
   levels,
   format,
   transports,
+  silent: process.env.NODE_ENV === "test",
   exitOnError: false,
 });
 

@@ -1,25 +1,34 @@
 # Dependencies
 /node_modules
+frontend/node_modules
+
+# Dashboard build output
+frontend/dist
 
 # Environment variables
 .env
 config.json
+
 # Logs
 logs/
 *.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
 # System files
 .DS_Store
+
 # IDE
 .claude
 .idea/
 .vscode/
 .code-reviewer-graph
+
 # Testing
 coverage/
 .nyc_output/
+
 # Local notes
 TODO.md
 SRP_ANALYSIS.md
@@ -28,6 +37,11 @@ docs/
 config/dedup-*.json
 .worktrees/
 PRODUCT.md
+
+# Local editor tooling
+.agents/
+skills-lock.json
+
 # ForFlower runtime configuration and state
 *.env
 config/
@@ -36,7 +50,3 @@ pending-requests.json
 
 # Local Claude instructions, never published
 /CLAUDE.md
-
-# Local editor tooling
-.agents/
-skills-lock.json

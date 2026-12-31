@@ -1,5 +1,6 @@
 import { PersistentMap } from "../utils/persistentMap.js";
 import logger from "../utils/logger.js";
+import { settings } from "../utils/settings.js";
 
 const NEVER_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 const SERIES_GRAB_ROUNDUP_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -29,6 +30,7 @@ const seriesGrabRoundups = new PersistentMap(
 const INSTALLED_AT_KEY = "installedAt";
 const LAST_POSTED_AT_KEY = "lastPostedAt";
 const FAILURES_KEY = "failures";
+
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 export function getInstalledAt(now = Date.now()) {
@@ -61,9 +63,7 @@ export function getFailureCount(now = Date.now()) {
 }
 
 export function recordFailure(ms = Date.now()) {
-  const list = Array.isArray(map.get(FAILURES_KEY))
-    ? map.get(FAILURES_KEY)
-    : [];
+  const list = Array.isArray(map.get(FAILURES_KEY)) ? map.get(FAILURES_KEY) : [];
   const cutoff = ms - WEEK_MS;
   const pruned = list.filter((t) => typeof t === "number" && t >= cutoff);
   pruned.push(ms);
@@ -89,7 +89,7 @@ export function deleteSeriesGrabRoundup(key) {
   try {
     const existing = map.get(LAST_POSTED_AT_KEY);
     if (typeof existing === "number" && Number.isFinite(existing)) return;
-    const legacy = process.env.WEEKLY_ROUNDUP_LAST_POSTED_AT;
+    const legacy = settings.WEEKLY_ROUNDUP_LAST_POSTED_AT;
     if (!legacy) return;
     const parsed = Date.parse(legacy);
     if (!Number.isFinite(parsed)) {

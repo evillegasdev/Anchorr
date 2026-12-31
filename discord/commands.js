@@ -23,7 +23,7 @@ export function getCommands() {
       ),
     new SlashCommandBuilder()
       .setName("request")
-      .setDescription("Send instant request for a movie/TV show")
+      .setDescription("Request a movie, or pick seasons of a TV show")
       .addStringOption((opt) =>
         opt
           .setName("title")
@@ -36,24 +36,6 @@ export function getCommands() {
           .setName("tag")
           .setDescription(
             "Select a tag for this request (optional, e.g., anime)"
-          )
-          .setRequired(false)
-          .setAutocomplete(true)
-      )
-      .addStringOption((opt) =>
-        opt
-          .setName("server")
-          .setDescription(
-            "Select a Radarr/Sonarr server (optional, uses default if not specified)"
-          )
-          .setRequired(false)
-          .setAutocomplete(true)
-      )
-      .addStringOption((opt) =>
-        opt
-          .setName("quality")
-          .setDescription(
-            "Select a quality profile (optional, uses default if not specified)"
           )
           .setRequired(false)
           .setAutocomplete(true)
@@ -97,9 +79,6 @@ export async function registerCommands(rest, botId, guildId, logger) {
     logger.info("✅ Global commands registered successfully!");
   } catch (err) {
     logger.error(`❌ Failed to register Discord commands: ${err.message}`);
-    if (err.response) {
-      logger.error(`Response data:`, err.response.data);
-    }
     throw new Error(`Failed to register Discord commands: ${err.message}`);
   }
 }
