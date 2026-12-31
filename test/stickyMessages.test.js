@@ -14,8 +14,8 @@ const saved = () => JSON.parse(fs.readFileSync(STATE_PATH, "utf8")).map(({ key, 
 const dispatch = captureHandler(registerInteractions);
 
 mock.timers.enable({ apis: ["setTimeout"] });
-async function settle() {
-  mock.timers.tick(MOVE_DELAY_MS);
+async function settle(ms = MOVE_DELAY_MS) {
+  mock.timers.tick(ms);
   for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
 }
 
@@ -69,10 +69,27 @@ function fakeDiscord(id) {
   };
 }
 
-async function run(commandName, channel, message) {
-  const interaction = createInteraction({ type: "command", commandName, options: { message } });
+async function command(commandName, channel) {
+  const interaction = createInteraction({ type: "command", commandName });
   interaction.options.getChannel = () => channel;
+  interaction.showModal = async (modal) => { interaction.calls.push({ method: "showModal", modal: modal.toJSON() }); };
+  return (await dispatch(interaction)).at(-1);
+}
+
+async function submit(customId, channel, message) {
+  const interaction = createInteraction({ type: "modal", customId });
+  Object.assign(interaction, {
+    isModalSubmit: () => true,
+    fields: { getTextInputValue: () => message },
+    client: { channels: { fetch: async (id) => (id === channel.id ? channel : null) } },
+  });
   return (await dispatch(interaction)).at(-1).content;
+}
+
+// What the user sees last: for /pin that is the answer after sending the text box
+async function run(commandName, channel, message) {
+  const answer = await command(commandName, channel);
+  return answer.modal ? submit(answer.modal.custom_id, channel, message) : answer.content;
 }
 
 test("/pin and /unpin are registered for members who can manage messages", () => {
@@ -104,6 +121,43 @@ test("a pinned message moves below new messages, once per burst, without pinging
   assert.deepEqual(channel.texts(), ["hello", "hi", "bye"]);
   assert.deepEqual(saved(), []);
   assert.match(await run("unpin", channel), /has no pinned message/);
+});
+
+test("/pin takes a message with line breaks from the text box", async () => {
+  const { channel, client } = fakeDiscord("lines");
+  registerStickyMessages(client);
+  assert.deepEqual(getCommands().find((c) => c.name === "pin").options.map((o) => o.name), ["channel"]);
+  const { modal } = await command("pin", channel);
+  const [input] = modal.components[0].components;
+  assert.deepEqual([input.style, input.max_length, input.required], [2, 2000, true]);
+
+  const text = "## Title\n\n**/search** - look it up\n**/request** - ask for it";
+  assert.match(await submit(modal.custom_id, channel, text), /will stay at the bottom/);
+  channel.post("hello");
+  await settle();
+  assert.equal(channel.last().content, text);
+  assert.equal(saved()[0].content, text);
+
+  // Two admins with the box open: the second one must not replace the first
+  assert.match(await submit(modal.custom_id, channel, "second"), /already has a pinned message/);
+  await run("unpin", channel);
+  channel.allowed = false; // permission lost while the box was open
+  assert.match(await submit(modal.custom_id, channel, "x"), /need the Manage Messages permission/);
+});
+
+test("every new message restarts the wait before the pinned message moves", async () => {
+  const { channel, client } = fakeDiscord("wait");
+  registerStickyMessages(client);
+  await run("pin", channel, "sticky");
+  await settle();
+  channel.post("one");
+  await settle(MOVE_DELAY_MS - 1000);
+  channel.post("two");
+  await settle(MOVE_DELAY_MS - 1000);
+  assert.deepEqual(channel.texts(), ["sticky", "one", "two"]);
+  await settle(1000);
+  assert.deepEqual(channel.texts(), ["one", "two", "sticky"]);
+  await run("unpin", channel);
 });
 
 test("the target channel's permission is required, and a failed post pins nothing", async () => {

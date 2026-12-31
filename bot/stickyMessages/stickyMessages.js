@@ -1,13 +1,14 @@
 /**
  * ForFlower: keeps one bot message per channel at the bottom of the chat (/pin, /unpin).
- * When something newer is posted, the message is sent again and the old copy deleted.
+ * Once the channel is quiet after newer messages, it is sent again and the old copy deleted.
  */
 import { MessageFlags } from "discord.js";
 import logger from "../../utils/logger.js";
 import { PersistentMap } from "../../utils/persistentMap.js";
 
-// A burst of messages moves the sticky once, which also stays clear of Discord's rate limit
-export const MOVE_DELAY_MS = 2000;
+// Counted from the last message, so the sticky never shifts the chat while someone is about
+// to press a button on a new /search or /request result
+export const MOVE_DELAY_MS = 60 * 1000;
 const NEVER_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1000;
 const UNKNOWN_CHANNEL = 10003;
 const UNKNOWN_MESSAGE = 10008;
@@ -51,6 +52,8 @@ function save(channelId, sticky) {
   return stickies.flush();
 }
 
+export const hasSticky = (channelId) => stickies.has(channelId);
+
 /** @returns {Promise<{ saved: boolean } | null>} null if the channel already has a sticky. */
 export function addSticky(channel, content) {
   return oneAtATime(async () => {
@@ -93,7 +96,8 @@ async function moveToBottom(channelId) {
 }
 
 function scheduleMove(channelId) {
-  if (!stickies.has(channelId) || moveTimers.has(channelId)) return;
+  if (!stickies.has(channelId)) return;
+  clearTimeout(moveTimers.get(channelId));
   moveTimers.set(channelId, setTimeout(() => {
     moveTimers.delete(channelId);
     void oneAtATime(() => moveToBottom(channelId));

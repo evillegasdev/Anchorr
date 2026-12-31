@@ -10,7 +10,7 @@ import { handleDailyPickButton, handleRequestButton, handleRequestedButton } fro
 import { commandChannelError, handleInvite, isCommandAllowedInChannel, isRequestsChannel, isTestingChannel } from "./interactions/forflower.js";
 import { handleCommand } from "./interactions/search.js";
 import { handleSeasonSelect, handleTagSelect } from "./interactions/seasonPicker.js";
-import { handleStickyCommand, isStickyCommand } from "./stickyMessages/stickyCommands.js";
+import { handlePinModal, handleStickyCommand, isPinModal, isStickyCommand } from "./stickyMessages/stickyCommands.js";
 
 const BUTTONS = [
   ["request_btn|", handleRequestButton],
@@ -50,6 +50,7 @@ async function route(interaction) {
   }
   if (interaction.isButton()) return handlerFor(BUTTONS, interaction.customId)?.(interaction);
   if (interaction.isStringSelectMenu()) return handlerFor(MENUS, interaction.customId)?.(interaction);
+  if (interaction.isModalSubmit() && isPinModal(interaction.customId)) return handlePinModal(interaction);
 }
 
 export function registerInteractions(client) {
